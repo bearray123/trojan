@@ -13,8 +13,16 @@ var clientPath = "/root/config.json"
 func GenClientJson() {
 	fmt.Println()
 	var user core.User
-	domain, port := GetDomainAndPort()
-	mysql := core.GetMysql()
+	domain, port, shareErr := GetDomainAndPort()
+	if shareErr != nil {
+		fmt.Println(shareErr)
+		return
+	}
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	userList, err := mysql.GetData()
 	if err != nil {
 		fmt.Println(err.Error())

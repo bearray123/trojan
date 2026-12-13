@@ -25,7 +25,12 @@ func upgradeConfig() {
 func init() {
 	rootCmd.AddCommand(upgradeCmd)
 	upgradeCmd.AddCommand(&cobra.Command{Use: "db", Short: "升级数据库", Run: func(cmd *cobra.Command, args []string) {
-		if err := core.GetMysql().UpgradeDB(); err != nil {
+		mysql, configErr := core.GetMysql()
+		if configErr != nil {
+			fmt.Println(configErr)
+			return
+		}
+		if err := mysql.UpgradeDB(); err != nil {
 			fmt.Println(err)
 		}
 	}})

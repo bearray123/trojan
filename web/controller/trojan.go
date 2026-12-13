@@ -3,6 +3,7 @@ package controller
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/csv"
 	"fmt"
 	"github.com/gin-gonic/gin"
@@ -20,7 +21,9 @@ import (
 func Start() *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	trojan.Start()
+	if err := trojan.Start(); err != nil {
+		responseBody.Msg = err.Error()
+	}
 	return &responseBody
 }
 
@@ -28,7 +31,9 @@ func Start() *ResponseBody {
 func Stop() *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	trojan.Stop()
+	if err := trojan.Stop(); err != nil {
+		responseBody.Msg = err.Error()
+	}
 	return &responseBody
 }
 
@@ -36,7 +41,9 @@ func Stop() *ResponseBody {
 func Restart() *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	trojan.Restart()
+	if err := trojan.Restart(); err != nil {
+		responseBody.Msg = err.Error()
+	}
 	return &responseBody
 }
 
@@ -52,8 +59,13 @@ func Update() *ResponseBody {
 func SetLogLevel(level int) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	core.WriteLogLevel(level)
-	trojan.Restart()
+	if !core.WriteLogLevel(level) {
+		responseBody.Msg = "write Trojan configuration failed"
+		return &responseBody
+	}
+	if err := trojan.Restart(); err != nil {
+		responseBody.Msg = err.Error()
+	}
 	return &responseBody
 }
 
@@ -61,7 +73,11 @@ func SetLogLevel(level int) *ResponseBody {
 func GetLogLevel() *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	config := core.GetConfig()
+	config, configErr := core.GetConfig()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	responseBody.Data = map[string]interface{}{
 		"loglevel": &config.LogLevel,
 	}
@@ -69,7 +85,10 @@ func GetLogLevel() *ResponseBody {
 }
 
 func logNameReplacer() *strings.Replacer {
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		return strings.NewReplacer()
+	}
 	userList, err := mysql.GetData()
 	if err != nil {
 		return strings.NewReplacer()
@@ -104,7 +123,16 @@ func Log(c *gin.Context) {
 	} else {
 		param = "-n " + param
 	}
-	result, err := util.LogChan("trojan", param, wsConn.CloseChan)
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	go func() {
+		select {
+		case <-wsConn.CloseChan:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	result, err := util.LogChan(ctx, "trojan", param)
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -113,7 +141,7 @@ func Log(c *gin.Context) {
 	for line := range result {
 		line = replacer.Replace(line)
 		if err := wsConn.WsWrite(ws.TextMessage, []byte(line+"\n")); err != nil {
-			fmt.Println("can't send: ", line)
+			fmt.Println("log stream client disconnected")
 			break
 		}
 	}
@@ -160,7 +188,11 @@ func ImportCsv(c *gin.Context) *ResponseBody {
 			ExpiryDate:  line[8],
 		})
 	}
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	// Keep the infrastructure probe identity across ordinary user imports.
 	existing, preserveErr := mysql.GetData()
 	if preserveErr != nil {
@@ -206,7 +238,11 @@ func ExportCsv(c *gin.Context) *ResponseBody {
 	var dataBytes = new(bytes.Buffer)
 	//设置UTF-8 BOM, 防止中文乱码
 	dataBytes.WriteString("\xEF\xBB\xBF")
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	userList, err := mysql.GetData()
 	if err != nil {
 		responseBody.Msg = err.Error()

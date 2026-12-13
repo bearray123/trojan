@@ -28,8 +28,8 @@ type certInfo struct {
 }
 
 func loadCertificateInfo() (*certInfo, error) {
-	config := core.GetConfig()
-	if config == nil {
+	config, configErr := core.GetConfig()
+	if configErr != nil {
 		return nil, errors.New("load config failed")
 	}
 	data, err := os.ReadFile(config.SSl.Cert)

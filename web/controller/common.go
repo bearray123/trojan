@@ -67,7 +67,9 @@ func SetLoginInfo(title string) *ResponseBody {
 func SetDomain(domain string) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	trojan.SetDomain(domain)
+	if err := trojan.SetDomain(domain); err != nil {
+		responseBody.Msg = err.Error()
+	}
 	return &responseBody
 }
 

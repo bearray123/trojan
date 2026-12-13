@@ -2,7 +2,6 @@ package web
 
 import (
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,11 +11,7 @@ import (
 )
 
 func TestOpsRouteRoleIsolation(t *testing.T) {
-	// core selects its database directory at package initialization. Require an
-	// explicit isolated path, never initialize test signing keys in production.
-	if !strings.HasPrefix(os.Getenv("TROJAN_MANAGER_DB_PATH"), "/tmp/trojan-ops-test-") {
-		t.Skip("requires isolated test manager directory")
-	}
+	requireIsolatedTestPaths(t)
 	gin.SetMode(gin.TestMode)
 	router := newRouter(10, false)
 	for _, tc := range []struct {

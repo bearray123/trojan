@@ -1,77 +1,67 @@
 package util
 
 import (
-	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
-func systemctlReplace(out string) (bool, error) {
-	var (
-		err       error
-		isReplace bool
-	)
-	if IsExists("/.dockerenv") && strings.Contains(out, "Failed to get D-Bus") {
-		isReplace = true
-		fmt.Println(Yellow("正在下载并替换适配的systemctl。。"))
-		if err = ExecCommand("curl -L https://raw.githubusercontent.com/gdraheim/docker-systemctl-replacement/master/files/docker/systemctl.py -o /usr/bin/systemctl && chmod +x /usr/bin/systemctl"); err != nil {
-			return isReplace, err
-		}
-		fmt.Println()
+const serviceCommandTimeout = 20 * time.Second
+
+func runSystemctl(ctx context.Context, name, operation string) (string, error) {
+	switch name {
+	case "trojan", "trojan.service", "trojan-web", "trojan-web.service":
+	default:
+		return "", errors.New("unsupported service")
 	}
-	return isReplace, err
+	switch operation {
+	case "start", "stop", "restart", "enable", "status", "is-active":
+	default:
+		return "", errors.New("unsupported service operation")
+	}
+	out, err := exec.CommandContext(ctx, "systemctl", operation, name).CombinedOutput()
+	if ctx.Err() != nil {
+		return string(out), fmt.Errorf("systemctl %s %s: %w (the service job may still be running)", operation, name, ctx.Err())
+	}
+	if err != nil {
+		return string(out), fmt.Errorf("systemctl %s %s: %w", operation, name, err)
+	}
+	return string(out), nil
 }
 
-func systemctlBase(name, operate string) (string, error) {
-	out, err := exec.Command("bash", "-c", fmt.Sprintf("systemctl %s %s", operate, name)).CombinedOutput()
-	if v, _ := systemctlReplace(string(out)); v {
-		out, err = exec.Command("bash", "-c", fmt.Sprintf("systemctl %s %s", operate, name)).CombinedOutput()
-	}
-	return string(out), err
+func systemctlBase(name, operation string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), serviceCommandTimeout)
+	defer cancel()
+	return runSystemctl(ctx, name, operation)
 }
 
-// SystemctlStart 服务启动
-func SystemctlStart(name string) {
-	if _, err := systemctlBase(name, "start"); err != nil {
-		fmt.Println(Red(fmt.Sprintf("启动%s失败!", name)))
-	} else {
-		fmt.Println(Green(fmt.Sprintf("启动%s成功!", name)))
+func serviceChange(name, operation string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), serviceCommandTimeout)
+	defer cancel()
+	if _, err := runSystemctl(ctx, name, operation); err != nil {
+		return err
 	}
-}
-
-// SystemctlStop 服务停止
-func SystemctlStop(name string) {
-	if _, err := systemctlBase(name, "stop"); err != nil {
-		fmt.Println(Red(fmt.Sprintf("停止%s失败!", name)))
-	} else {
-		fmt.Println(Green(fmt.Sprintf("停止%s成功!", name)))
+	state, err := runSystemctl(ctx, name, "is-active")
+	state = strings.TrimSpace(state)
+	if operation == "stop" && (state == "inactive" || state == "failed") {
+		return nil
 	}
-}
-
-// SystemctlRestart 服务重启
-func SystemctlRestart(name string) {
-	if _, err := systemctlBase(name, "restart"); err != nil {
-		fmt.Println(Red(fmt.Sprintf("重启%s失败!", name)))
-	} else {
-		fmt.Println(Green(fmt.Sprintf("重启%s成功!", name)))
+	if operation != "stop" && err == nil && state == "active" {
+		return nil
 	}
+	return fmt.Errorf("systemctl %s completed but service state is %q", operation, state)
 }
-
-// SystemctlEnable 服务设置开机自启
-func SystemctlEnable(name string) {
-	if _, err := systemctlBase(name, "enable"); err != nil {
-		fmt.Println(Red(fmt.Sprintf("设置%s开机自启失败!", name)))
-	}
-}
-
-// SystemctlStatus 服务状态查看
-func SystemctlStatus(name string) string {
-	out, _ := systemctlBase(name, "status")
-	return out
-}
+func SystemctlStart(name string) error   { return serviceChange(name, "start") }
+func SystemctlStop(name string) error    { return serviceChange(name, "stop") }
+func SystemctlRestart(name string) error { return serviceChange(name, "restart") }
+func SystemctlEnable(name string) error  { _, err := systemctlBase(name, "enable"); return err }
+func SystemctlStatus(name string) string { out, _ := systemctlBase(name, "status"); return out }
 
 // CheckCommandExists 检查命令是否存在
 func CheckCommandExists(command string) bool {
@@ -90,6 +80,7 @@ func RunWebShell(webShellPath string) {
 	resp, err := http.Get(webShellPath)
 	if err != nil {
 		fmt.Println(err.Error())
+		return
 	}
 	defer resp.Body.Close()
 	installShell, err := io.ReadAll(resp.Body)
@@ -99,56 +90,23 @@ func RunWebShell(webShellPath string) {
 	ExecCommand(string(installShell))
 }
 
-// ExecCommand 运行命令并实时查看运行结果
+// ExecCommand streams output without reader/channel ownership races.
 func ExecCommand(command string) error {
 	cmd := exec.Command("bash", "-c", command)
-
-	stdout, _ := cmd.StdoutPipe()
-	stderr, _ := cmd.StderrPipe()
-
-	if err := cmd.Start(); err != nil {
-		fmt.Println("Error:The command is err: ", err.Error())
-		return err
-	}
-	ch := make(chan string, 100)
-	stdoutScan := bufio.NewScanner(stdout)
-	stderrScan := bufio.NewScanner(stderr)
-	go func() {
-		for stdoutScan.Scan() {
-			line := stdoutScan.Text()
-			ch <- line
-		}
-	}()
-	go func() {
-		for stderrScan.Scan() {
-			line := stderrScan.Text()
-			ch <- line
-		}
-	}()
-	var err error
-	go func() {
-		err = cmd.Wait()
-		if err != nil && !strings.Contains(err.Error(), "exit status") {
-			fmt.Println("wait:", err.Error())
-		}
-		close(ch)
-	}()
-	for line := range ch {
-		fmt.Println(line)
-	}
-	return err
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
 }
 
-// ExecCommandWithResult 运行命令并获取结果
+// ExecCommandWithResult never downloads, replaces or retries system commands.
 func ExecCommandWithResult(command string) string {
-	out, err := exec.Command("bash", "-c", command).CombinedOutput()
-	if strings.Contains(command, "systemctl") {
-		if v, _ := systemctlReplace(string(out)); v {
-			out, err = exec.Command("bash", "-c", command).CombinedOutput()
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), serviceCommandTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "bash", "-c", command).CombinedOutput()
+	if ctx.Err() != nil {
+		return ""
 	}
 	if err != nil && !strings.Contains(err.Error(), "exit status") {
-		fmt.Println("err: " + err.Error())
 		return ""
 	}
 	return string(out)

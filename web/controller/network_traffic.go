@@ -203,7 +203,11 @@ func ensureNetworkTrafficTable(db *sql.DB) error {
 }
 
 func networkTrafficDB() (*sql.DB, error) {
-	db := core.GetMysql().GetDB()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		return nil, configErr
+	}
+	db := mysql.GetDB()
 	if db == nil {
 		return nil, errors.New("连接mysql失败")
 	}

@@ -39,7 +39,11 @@ func AddUser() {
 		fmt.Println(util.Yellow("不能新建用户名为'admin'的用户!"))
 		return
 	}
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	if user := mysql.GetUserByName(inputUser); user != nil {
 		fmt.Println(util.Yellow("已存在用户名为: " + inputUser + " 的用户!"))
 		return
@@ -58,7 +62,11 @@ func AddUser() {
 // DelUser 删除用户
 func DelUser() {
 	userList := UserList()
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	choice := util.LoopInput("请选择要删除的用户序号: ", userList, true)
 	if choice == -1 {
 		return
@@ -76,7 +84,11 @@ func SetUserQuota() {
 		err   error
 	)
 	userList := UserList()
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	choice := util.LoopInput("请选择要限制流量的用户序号: ", userList, true)
 	if choice == -1 {
 		return
@@ -98,7 +110,11 @@ func SetUserQuota() {
 // CleanData 清空用户流量
 func CleanData() {
 	userList := UserList()
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	choice := util.LoopInput("请选择要清空流量的用户序号: ", userList, true)
 	if choice == -1 {
 		return
@@ -111,7 +127,11 @@ func CleanData() {
 // CancelExpire 取消限期
 func CancelExpire() {
 	userList := UserList()
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	choice := util.LoopInput("请选择要取消限期的用户序号: ", userList, true)
 	if choice == -1 {
 		return
@@ -128,7 +148,11 @@ func CancelExpire() {
 // SetupExpire 设置限期
 func SetupExpire() {
 	userList := UserList()
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	choice := util.LoopInput("请选择要设置限期的用户序号: ", userList, true)
 	if choice == -1 {
 		return
@@ -151,7 +175,11 @@ func SetupExpire() {
 
 // CleanDataByName 清空指定用户流量
 func CleanDataByName(usernames []string) {
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return
+	}
 	if err := mysql.CleanDataByName(usernames); err != nil {
 		fmt.Println(err.Error())
 	} else {
@@ -161,13 +189,21 @@ func CleanDataByName(usernames []string) {
 
 // UserList 获取用户列表并打印显示
 func UserList(ids ...string) []*core.User {
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println(configErr)
+		return nil
+	}
 	userList, err := mysql.GetData(ids...)
 	if err != nil {
 		fmt.Println(err.Error())
 		return nil
 	}
-	domain, port := GetDomainAndPort()
+	domain, port, shareErr := GetDomainAndPort()
+	if shareErr != nil {
+		fmt.Println(shareErr)
+		return nil
+	}
 	for i, k := range userList {
 		pass, err := base64.StdEncoding.DecodeString(k.Password)
 		if err != nil {

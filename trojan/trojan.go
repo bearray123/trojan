@@ -25,11 +25,17 @@ func ControlMenu() {
 	menu = append(menu, "切换为"+tType)
 	switch util.LoopInput("请选择: ", menu, true) {
 	case 1:
-		Start()
+		if err := Start(); err != nil {
+			fmt.Println(err)
+		}
 	case 2:
-		Stop()
+		if err := Stop(); err != nil {
+			fmt.Println(err)
+		}
 	case 3:
-		Restart()
+		if err := Restart(); err != nil {
+			fmt.Println(err)
+		}
 	case 4:
 		Status(true)
 	case 5:
@@ -48,21 +54,13 @@ func ControlMenu() {
 }
 
 // Restart 重启trojan
-func Restart() {
-	util.OpenPort(core.GetConfig().LocalPort)
-	util.SystemctlRestart("trojan")
-}
+func Restart() error { return util.SystemctlRestart("trojan") }
 
 // Start 启动trojan
-func Start() {
-	util.OpenPort(core.GetConfig().LocalPort)
-	util.SystemctlStart("trojan")
-}
+func Start() error { return util.SystemctlStart("trojan") }
 
 // Stop 停止trojan
-func Stop() {
-	util.SystemctlStop("trojan")
-}
+func Stop() error { return util.SystemctlStop("trojan") }
 
 // Status 获取trojan状态
 func Status(isPrint bool) string {
@@ -99,7 +97,11 @@ func UpTime() string {
 
 // ChangePort 修改trojan端口
 func ChangePort() {
-	config := core.GetConfig()
+	config, err := core.GetConfig()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
 	oldPort := config.LocalPort
 	randomPort := util.RandomPort()
 	fmt.Println("当前trojan端口: " + util.Green(strconv.Itoa(oldPort)))
@@ -112,7 +114,9 @@ func ChangePort() {
 	if core.WritePort(newPort) {
 		util.OpenPort(newPort)
 		fmt.Println(util.Green("端口修改成功!"))
-		Restart()
+		if err := Restart(); err != nil {
+			fmt.Println(err)
+		}
 	} else {
 		fmt.Println(util.Red("端口修改成功!"))
 	}

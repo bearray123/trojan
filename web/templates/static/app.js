@@ -1,6 +1,6 @@
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
-const state = { tab: "home", theme: localStorage.getItem("theme") || "light", users: [], domain: "", port: 443, version: {}, overview: null, overviewFetchedAt: 0, processMetrics: [], processFetchedAt: 0, cert: null, certFetchedAt: 0, service: {}, serviceBusy: "", refreshTimer: 0, loginTitle: "登录", refreshing: false, history: { groups: [], expanded: "", pages: {}, pageSizes: {}, sorts: {}, details: {}, meta: {}, datePicker: { active: "start", month: "" } } };
+const state = { tab: "home", theme: localStorage.getItem("theme") || "light", users: [], domain: "", port: 443, version: {}, overview: null, overviewFetchedAt: 0, processMetrics: [], processFetchedAt: 0, cert: null, certFetchedAt: 0, service: {}, serviceBusy: "", refreshTimer: 0, loginTitle: "登录", refreshing: false, refreshEnabled: false, refreshPending: false, refreshPendingForce: false, refreshGeneration: 0, refreshController: null, refreshPromise: null, history: { groups: [], expanded: "", pages: {}, pageSizes: {}, sorts: {}, details: {}, errors: {}, requestId: 0, listRequestId: 0, meta: {}, datePicker: { active: "start", month: "" } } };
 const titles = { home: ["仪表盘", "今日业务、账号健康与在线状态"], ops: ["运维监控", "合成探测、SLA 趋势与资源风险"], users: ["用户管理", "用户、流量、期限与分享"], history: ["访问历史", "用户访问目标统计"], service: ["Trojan管理", "服务控制、切换与日志"], system: ["系统监控", "月度容量、资源与进程压力"], settings: ["设置", "界面主题与偏好"] };
 
 function rightRotate(v, n) { return (v >>> n) | (v << (32 - n)); }
@@ -35,7 +35,43 @@ function pct(used, limit) { return !limit ? 0 : Math.max(0, Math.min(100, (used 
 function b64(value) { return btoa(unescape(encodeURIComponent(value))); }
 function passOf(user) { try { return decodeURIComponent(escape(atob(user.Password || ""))); } catch { return ""; } }
 function form(data) { const body = new URLSearchParams(); Object.entries(data).forEach(([k, v]) => body.set(k, v)); return { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body }; }
-async function api(path, options) { const r = await fetch(path, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, ...options }); if (r.status === 401) { showLogin(false); throw new Error("未登录或登录已过期"); } if (r.status === 403) throw new Error("当前账号无权访问该功能"); const b = await r.json(); if (b.Msg && b.Msg !== "success") throw new Error(b.Msg); return b.Data || b.data || {}; }
+async function api(path, options = {}) {
+  const { timeoutMs = 15000, signal, parentSignal, responseType = "json", ...fetchOptions } = options;
+  const controller = new AbortController();
+  let abortError;
+  let rejectAbort;
+  const aborted = new Promise((_, reject) => { rejectAbort = reject; });
+  const abort = (error) => { if (controller.signal.aborted) return; abortError = error; controller.abort(); rejectAbort(error); };
+  const cancel = () => { const error = new Error("请求已取消"); error.name = "AbortError"; abort(error); };
+  const signals = [signal, parentSignal].filter(Boolean);
+  signals.forEach((source) => { if (source.aborted) cancel(); else source.addEventListener("abort", cancel, { once: true }); });
+  const timer = setTimeout(() => abort(new Error("请求超时，请重试并刷新服务状态")), timeoutMs);
+  try {
+    const operation = (async () => {
+      if (controller.signal.aborted) throw abortError;
+      const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...fetchOptions, headers: { Accept: "application/json", ...fetchOptions.headers }, signal: controller.signal });
+      if (controller.signal.aborted) throw abortError;
+      if (response.status === 401) { showLogin(false); throw new Error("未登录或登录已过期"); }
+      if (response.status === 403) throw new Error("当前账号无权访问该功能");
+      if (!response.ok) throw new Error("请求失败，请稍后重试");
+      const body = responseType === "blob" ? await response.blob() : await response.json();
+      if (controller.signal.aborted) throw abortError;
+      if (responseType === "blob") return body;
+      if (body.Msg && body.Msg !== "success") throw new Error(body.Msg);
+      return body.Data || body.data || {};
+    })();
+    return await Promise.race([operation, aborted]);
+  } finally {
+    clearTimeout(timer);
+    signals.forEach((source) => source.removeEventListener("abort", cancel));
+  }
+}
+
+function invalidateRefresh() {
+  state.refreshGeneration += 1;
+  if (state.refreshController) state.refreshController.abort();
+}
+
 function startAutoRefresh() {
   clearInterval(state.refreshTimer);
   const interval = state.tab === "ops" ? 15000 : (state.tab === "system" || state.tab === "home" || state.tab === "service" ? 5000 : 0);
@@ -59,9 +95,16 @@ function formatUptime(value) {
 }
 function applyTheme() { document.documentElement.dataset.theme = state.theme; const label = state.theme === "dark" ? "Light" : "暗黑"; $("#themeBtnInline").textContent = label; localStorage.setItem("theme", state.theme); }
 function switchTheme() { state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme(); }
-function switchTab(tab) { state.tab = tab; $$(".tab").forEach((i) => i.classList.toggle("active", i.dataset.tab === tab)); $$(".view").forEach((i) => i.classList.toggle("active", i.dataset.view === tab)); $("#pageTitle").textContent = titles[tab][0]; $("#pageSub").textContent = titles[tab][1]; if (window.OpsMonitor) window.OpsMonitor.setActive(tab === "ops"); startAutoRefresh(); refresh(true); }
-function showDashboard() { $("#authScreen").hidden = true; $("#appShell").hidden = false; $("#dashboard").hidden = false; setLoginNotice(""); startAutoRefresh(); refresh(true); }
+function switchTab(tab) { invalidateRefresh(); state.tab = tab; $$(".tab").forEach((i) => i.classList.toggle("active", i.dataset.tab === tab)); $$(".view").forEach((i) => i.classList.toggle("active", i.dataset.view === tab)); $("#pageTitle").textContent = titles[tab][0]; $("#pageSub").textContent = titles[tab][1]; if (window.OpsMonitor) window.OpsMonitor.setActive(tab === "ops"); startAutoRefresh(); refresh(true); }
+function showDashboard() { state.refreshEnabled = true; invalidateRefresh(); $("#authScreen").hidden = true; $("#appShell").hidden = false; $("#dashboard").hidden = false; setLoginNotice(""); startAutoRefresh(); refresh(true); }
 function showLogin(isRegister, title) {
+  state.refreshEnabled = false;
+  state.refreshPending = false;
+  state.refreshPendingForce = false;
+  invalidateRefresh();
+  if (window.OpsMonitor) window.OpsMonitor.setActive(false);
+  if ($("#shareDialog").open) $("#shareDialog").close();
+  clearShareQR();
   clearInterval(state.refreshTimer);
   $("#appShell").hidden = true;
   $("#dashboard").hidden = true;
@@ -137,9 +180,11 @@ function renderUsers(data) {
   state.users = data.userList || []; state.domain = data.domain || location.hostname; state.port = data.port || 443;
   $("#allUserRows").innerHTML = state.users.length ? state.users.map((u) => `<tr><td>${u.ID}</td><td>${u.Username}</td><td>${passOf(u)}</td><td>${bytefmt(u.Upload)}</td><td>${bytefmt(u.Download)}</td><td>${bytefmt(Number(u.Upload || 0) + Number(u.Download || 0))}</td><td>${u.Quota < 0 ? "无限制" : bytefmt(u.Quota)}</td><td>${u.ExpiryDate || "无限制"}</td><td><div class="actionRow"><button data-user-action="edit" data-id="${u.ID}" class="ghost">编辑</button><button data-user-action="quota" data-id="${u.ID}" class="ghost">限流</button><button data-user-action="expire" data-id="${u.ID}" class="ghost">期限</button><button data-user-action="clean" data-id="${u.ID}" class="ghost">清流量</button><button data-user-action="share" data-id="${u.ID}" class="ghost">分享</button><button data-user-action="delete" data-id="${u.ID}" class="ghost">删除</button></div></td></tr>`).join("") : '<tr><td colspan="9" class="empty">暂无用户</td></tr>';
 }
-async function loadUsers() {
-  const users = await api(`/trojan/user?_=${Date.now()}`);
-  renderUsers(users);
+async function loadUsers(isCurrent, request = api) {
+  const generation = state.refreshGeneration;
+  const current = isCurrent || (() => state.tab === "users" && state.refreshGeneration === generation && state.refreshEnabled);
+  const users = await request(`/trojan/user?_=${Date.now()}`);
+  if (current()) renderUsers(users);
 }
 function fillHistoryUsers(users) {
   const current = $("#historyUser").value;
@@ -217,7 +262,8 @@ function setHistoryDate(value) {
 function setHistoryRange(range) {
   const end = chinaDateValue(new Date());
   $("#historyEnd").value = end;
-  $("#historyStart").value = range === "year" ? shiftHistoryDate(end, { years: -1 }) : (range === "30" ? shiftHistoryDate(end, { days: -29 }) : end);
+  const days = { "1": 1, "7": 7, "30": 30, "today": 1 }[range];
+  $("#historyStart").value = range === "year" ? shiftHistoryDate(end, { years: -1 }) : shiftHistoryDate(end, { days: -(days - 1) });
   closeHistoryDatePicker();
   $("#historyFilter").requestSubmit();
 }
@@ -281,49 +327,107 @@ function renderHistoryDetail(group) {
     <div class="pager"><button class="ghost small" data-history-page="${group.userHash}" data-page="${Math.max(1, detail.page - 1)}" ${detail.page <= 1 ? "disabled" : ""}>上一页</button><button class="ghost small" data-history-page="${group.userHash}" data-page="${Math.min(totalPages, detail.page + 1)}" ${detail.page >= totalPages ? "disabled" : ""}>下一页</button></div>
   </div>`;
 }
+function updateHistoryExpansion(section, open, content) {
+  const body = section.querySelector(".historyExpand");
+  const inner = body.firstElementChild;
+  const changed = open && inner.innerHTML !== content;
+  if (body.dataset.open === String(open) && !changed) return;
+  const fromHeight = body.getBoundingClientRect().height;
+  const fromOpacity = Number(getComputedStyle(body).opacity);
+  if (body._expansion) body._expansion.cancel();
+  if (changed) inner.innerHTML = content;
+  body.dataset.open = String(open);
+  body.inert = !open;
+  body.setAttribute("aria-hidden", String(!open));
+  const toHeight = open ? inner.getBoundingClientRect().height : 0;
+  body.style.height = open ? "auto" : "0px";
+  body.style.opacity = open ? "1" : "0";
+  if (!open && fromHeight === 0) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const animation = body.animate([
+    { height: `${fromHeight}px`, opacity: fromOpacity },
+    { height: `${toHeight}px`, opacity: open ? 1 : 0 },
+  ], { duration: 200, easing: "cubic-bezier(.2, 0, 0, 1)" });
+  body._expansion = animation;
+  animation.onfinish = () => { if (body._expansion === animation) body._expansion = null; };
+}
 function renderHistory(data) {
   const groups = data.groups || [];
   state.history.groups = groups;
   state.history.meta = { startDate: data.startDate || state.history.meta.startDate, endDate: data.endDate || state.history.meta.endDate, lastCollect: data.lastCollect || state.history.meta.lastCollect };
-  $("#historyMeta").textContent = `统计区间 ${data.startDate || "-"} 至 ${data.endDate || "-"}，最后收集 ${data.lastCollect ? new Date(data.lastCollect).toLocaleString() : "未执行"}`;
-  $("#historyGroups").innerHTML = groups.length ? groups.map((g) => {
+  const meta = state.history.meta;
+  $("#historyMeta").textContent = `统计区间 ${meta.startDate || "-"} 至 ${meta.endDate || "-"}，最后收集 ${meta.lastCollect ? new Date(meta.lastCollect).toLocaleString() : "未执行"}`;
+  const container = $("#historyGroups");
+  const existing = new Map(Array.from(container.querySelectorAll(".historyGroup")).map((section) => [section.dataset.userHash, section]));
+  container.querySelector(".historyEmpty")?.remove();
+  groups.forEach((g) => {
     const open = state.history.expanded === g.userHash;
-    return `<section class="historyGroup">
-      <button class="historyGroupHead" data-history-toggle="${g.userHash}" type="button">
-        <span class="chevron">${open ? "v" : ">"}</span>
-        <strong>${escapeHTML(g.username || g.userHash)}</strong>
-        <span>${g.accessCount} 次访问</span>
-        <span>${g.targetCount} 个目标</span>
-        <span>${g.clientIPCount} 个客户端IP</span>
-        <span class="historyTraffic">${bytefmt(g.totalTraffic)} 总流量</span>
-      </button>
-      ${open ? renderHistoryDetail(g) : ""}
-    </section>`;
-  }).join("") : '<div class="empty historyEmpty">暂无访问记录</div>';
+    let section = existing.get(g.userHash);
+    if (!section) {
+      section = document.createElement("section");
+      section.className = "historyGroup";
+      section.dataset.userHash = g.userHash;
+      section.innerHTML = '<button class="historyGroupHead" type="button"></button><div class="historyExpand" aria-hidden="true" inert><div></div></div>';
+      container.append(section);
+    }
+    existing.delete(g.userHash);
+    const head = section.querySelector(".historyGroupHead");
+    head.dataset.historyToggle = g.userHash;
+    head.setAttribute("aria-expanded", String(open));
+    const heading = `<span class="chevron" aria-hidden="true">›</span>
+      <strong>${escapeHTML(g.username || g.userHash)}</strong>
+      <span>${g.accessCount} 次访问</span><span>${g.targetCount} 个目标</span>
+      <span>${g.clientIPCount} 个客户端IP</span>
+      <span class="historyTraffic">${bytefmt(g.totalTraffic)} 总流量</span>`;
+    if (head.innerHTML !== heading) head.innerHTML = heading;
+    const error = state.history.errors[g.userHash];
+    const content = error ? `<div class="empty" role="alert">${escapeHTML(error)}，请收起后重试</div>` : (renderHistoryDetail(g) || '<div class="empty" role="status">正在加载访问记录…</div>');
+    updateHistoryExpansion(section, open, content);
+  });
+  existing.forEach((section) => section.remove());
+  if (!groups.length) container.innerHTML = '<div class="empty historyEmpty">暂无访问记录</div>';
 }
-async function loadHistory() {
+async function loadHistory(isCurrent, request = api) {
+  const generation = state.refreshGeneration;
+  const current = isCurrent || (() => state.tab === "history" && state.refreshGeneration === generation && state.refreshEnabled);
+  if (!current()) return;
+  const listRequestId = ++state.history.listRequestId;
+  ++state.history.requestId;
   setDefaultHistoryDates();
   if (!state.users.length) {
-    const users = await api("/trojan/user");
+    const users = await request("/trojan/user");
+    if (!current()) return;
     state.users = users.userList || [];
   }
   fillHistoryUsers(state.users);
-  const data = await api(`/trojan/access-history?${historyParams().toString()}`);
+  const data = await request(`/trojan/access-history?${historyParams().toString()}`);
+  if (!current() || listRequestId !== state.history.listRequestId) return;
   state.history.expanded = "";
   state.history.details = {};
+  state.history.errors = {};
   renderHistory(data);
 }
 async function loadHistoryDetail(userHash, page) {
+  const generation = state.refreshGeneration;
+  const requestId = ++state.history.requestId;
   const pageSize = state.history.pageSizes[userHash] || 50;
   const sort = historySortState(userHash);
   state.history.pages[userHash] = page;
   state.history.expanded = userHash;
+  delete state.history.errors[userHash];
+  renderHistory({ groups: state.history.groups, ...state.history.meta });
   const params = historyParams({ detailUserHash: userHash, page, pageSize, sortBy: sort.by, sortDir: sort.dir });
-  const data = await api(`/trojan/access-history?${params.toString()}`);
-  if (data.detail && data.detail.sortBy) state.history.sorts[userHash] = { by: data.detail.sortBy, dir: data.detail.sortDir || "desc" };
-  state.history.details[userHash] = data.detail;
-  state.history.groups = data.groups || state.history.groups;
-  renderHistory(data);
+  try {
+    const data = await api(`/trojan/access-history?${params.toString()}`);
+    if (generation !== state.refreshGeneration || state.tab !== "history" || !state.refreshEnabled || requestId !== state.history.requestId || state.history.expanded !== userHash) return;
+    if (data.detail && data.detail.sortBy) state.history.sorts[userHash] = { by: data.detail.sortBy, dir: data.detail.sortDir || "desc" };
+    state.history.details[userHash] = data.detail;
+    renderHistory({ ...data, groups: data.groups || state.history.groups });
+  } catch (error) {
+    if (generation !== state.refreshGeneration || state.tab !== "history" || !state.refreshEnabled || requestId !== state.history.requestId || state.history.expanded !== userHash) return;
+    state.history.errors[userHash] = error.message;
+    renderHistory({ groups: state.history.groups, ...state.history.meta });
+  }
 }
 function renderService(data) {
   state.service = data || {};
@@ -408,37 +512,57 @@ function renderSystem(info, cert, overview, processMetrics) {
   const certData = cert || {}, names = [...(certData.dnsNames || []), ...(certData.ipAddresses || [])].join(", ") || "-";
   $("#certInfo").innerHTML = [["服务运行时长", overview && overview.service ? formatUptime(overview.service.uptime) : "-"], ["证书到期", certData.notAfter ? new Date(certData.notAfter).toLocaleString() : "-"], ["剩余天数", certData.daysLeft !== undefined ? `${certData.daysLeft} 天` : "-"], ["签发域名", names], ["颁发者", certData.issuer || "-"], ["证书路径", certData.certPath || "-"]].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
 }
-function setQR(img, text) {
-  img.src = `/common/qrcode?data=${encodeURIComponent(text)}`;
+const qrRequests = new Map();
+function clearShareQR() {
+  qrRequests.forEach((item, img) => {
+    item.controller.abort();
+    if (item.url) URL.revokeObjectURL(item.url);
+    img.removeAttribute("src");
+  });
+  qrRequests.clear();
+  ["#trojanShare", "#clashShare", "#ssShare"].forEach((selector) => { const field = $(selector); if (field) field.value = ""; });
+}
+async function setQR(img, text) {
+  const previous = qrRequests.get(img);
+  if (previous) { previous.controller.abort(); if (previous.url) URL.revokeObjectURL(previous.url); }
+  img.removeAttribute("src");
+  img.alt = "正在生成二维码";
+  const item = { controller: new AbortController(), url: null };
+  qrRequests.set(img, item);
+  try {
+    const blob = await api("/common/qrcode", { ...form({ data: text }), responseType: "blob", signal: item.controller.signal, timeoutMs: 5000 });
+    if (qrRequests.get(img) !== item || item.controller.signal.aborted || !$("#shareDialog").open) return;
+    item.url = URL.createObjectURL(blob);
+    img.src = item.url;
+    img.alt = "分享二维码";
+  } catch (error) {
+    if (qrRequests.get(img) === item && !item.controller.signal.aborted) img.alt = "二维码生成失败，请重新打开分享";
+  }
 }
 
-async function refresh(force = false) {
-  if (state.refreshing) return;
-  state.refreshing = true;
-  const tab = state.tab;
-  try {
+async function refreshTab(tab, force, isCurrent, request) {
     if (tab === "home") {
       const needOverview = force || !state.overviewFetchedAt || Date.now() - state.overviewFetchedAt >= 60000;
-      const [active, overview] = await Promise.all([api("/common/activeUsers"), needOverview ? api(`/common/overview${force ? "?refresh=1" : ""}`) : Promise.resolve(null)]);
-      if (state.tab !== tab) return;
+      const [active, overview] = await Promise.all([request("/common/activeUsers"), needOverview ? request(`/common/overview${force ? "?refresh=1" : ""}`) : Promise.resolve(null)]);
+      if (!isCurrent()) return;
       if (overview) { state.overview = overview; state.overviewFetchedAt = Date.now(); renderDashboardOverview(overview); }
       renderActive(active);
     }
     if (tab === "ops") {
       await window.OpsMonitor.refresh(api, force);
-      if (state.tab !== tab) return;
+      if (!isCurrent()) return;
     }
     if (tab === "users") {
-      await loadUsers();
-      if (state.tab !== tab) return;
+      await loadUsers(isCurrent, request);
+      if (!isCurrent()) return;
     }
     if (tab === "history") {
-      await loadHistory();
-      if (state.tab !== tab) return;
+      await loadHistory(isCurrent, request);
+      if (!isCurrent()) return;
     }
     if (tab === "service") {
-      const service = await api("/trojan/h2");
-      if (state.tab !== tab) return;
+      const service = await request("/trojan/h2");
+      if (!isCurrent()) return;
       renderService(service);
     }
     if (tab === "system") {
@@ -446,25 +570,59 @@ async function refresh(force = false) {
       const needProcess = force || !state.processFetchedAt || Date.now() - state.processFetchedAt >= 15000;
       const needCert = force || !state.certFetchedAt || Date.now() - state.certFetchedAt >= 300000;
       const [info, overview, processMetrics, cert] = await Promise.all([
-        api("/common/serverInfo"),
-        needOverview ? api(`/common/overview${force ? "?refresh=1" : ""}`) : Promise.resolve(null),
-        needProcess ? api("/common/processMetrics") : Promise.resolve(null),
-        needCert ? api("/common/certInfo") : Promise.resolve(null),
+        request("/common/serverInfo"),
+        needOverview ? request(`/common/overview${force ? "?refresh=1" : ""}`) : Promise.resolve(null),
+        needProcess ? request("/common/processMetrics") : Promise.resolve(null),
+        needCert ? request("/common/certInfo") : Promise.resolve(null),
       ]);
-      if (state.tab !== tab) return;
+      if (!isCurrent()) return;
       if (overview) { state.overview = overview; state.overviewFetchedAt = Date.now(); }
       if (processMetrics) { state.processMetrics = processMetrics; state.processFetchedAt = Date.now(); }
       if (cert) { state.cert = cert; state.certFetchedAt = Date.now(); }
       renderSystem(info, state.cert, state.overview, state.processMetrics);
       setSystemNotice("");
     }
-  } catch (e) {
-    if (tab === "ops" && window.OpsMonitor) window.OpsMonitor.showError(e.message);
-    else if (tab === "system") setSystemNotice(e.message);
-    else setNotice(e.message);
-  } finally {
-    state.refreshing = false;
+}
+
+function refresh(force = false) {
+  if (!state.refreshEnabled) return Promise.resolve();
+  state.refreshPending = true;
+  state.refreshPendingForce = state.refreshPendingForce || force;
+  if (state.refreshing) {
+    if (force && state.refreshController) state.refreshController.abort();
+    return state.refreshPromise;
   }
+  state.refreshing = true;
+  state.refreshPromise = (async () => {
+    while (state.refreshPending && state.refreshEnabled) {
+      const requestedForce = state.refreshPendingForce;
+      state.refreshPending = false;
+      state.refreshPendingForce = false;
+      const tab = state.tab;
+      const generation = state.refreshGeneration;
+      const controller = new AbortController();
+      state.refreshController = controller;
+      const isCurrent = () => state.refreshEnabled && state.tab === tab && state.refreshGeneration === generation && !controller.signal.aborted;
+      const request = (path, options = {}) => api(path, { ...options, parentSignal: controller.signal });
+      try {
+        await refreshTab(tab, requestedForce, isCurrent, request);
+      } catch (error) {
+        if (isCurrent() && error.name !== "AbortError") {
+          if (tab === "ops" && window.OpsMonitor) window.OpsMonitor.showError(error.message);
+          else if (tab === "system") setSystemNotice(error.message);
+          else setNotice(error.message);
+        }
+      } finally {
+        if (state.refreshController === controller) state.refreshController = null;
+        controller.abort();
+      }
+    }
+  })().finally(() => {
+    state.refreshing = false;
+    state.refreshPromise = null;
+    if (state.refreshPending && state.refreshEnabled) return refresh(state.refreshPendingForce);
+  });
+  return state.refreshPromise;
 }
 function openUserDialog(user) { $("#userDialogTitle").textContent = user ? "编辑用户" : "新增用户"; $("#userId").value = user ? user.ID : ""; $("#userNameInput").value = user ? user.Username : ""; $("#userPassInput").value = user ? passOf(user) : ""; $("#userDialog").showModal(); }
 async function handleUserAction(action, id) {
@@ -480,7 +638,7 @@ async function handleUserAction(action, id) {
   if (action === "expire") { const d = prompt("请输入可使用天数，0 表示取消期限", user.UseDays || 0); if (d !== null && Number(d) === 0) await api(`/trojan/user/expire?id=${id}`, { method: "DELETE" }); else if (d !== null) await api("/trojan/user/expire", form({ id, useDays: d })); }
   if (action === "clean" && confirm(`清空 ${user.Username} 的流量统计？`)) await api(`/trojan/data?id=${id}`, { method: "DELETE" });
   if (action === "delete" && confirm(`删除用户 ${user.Username}？`)) {
-    const users = await api(`/trojan/user?id=${id}`, { method: "DELETE" });
+    const users = await api(`/trojan/user?id=${id}`, { method: "DELETE", timeoutMs: 30000 });
     renderUsers(users);
     return;
   }
@@ -537,6 +695,11 @@ async function finishLogin() {
   showDashboard();
 }
 async function logout() {
+  state.refreshEnabled = false;
+  state.refreshPending = false;
+  state.refreshPendingForce = false;
+  invalidateRefresh();
+  if (window.OpsMonitor) window.OpsMonitor.setActive(false);
   const btn = $("#logoutBtn");
   btn.disabled = true;
   try {
@@ -568,6 +731,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
   }
   try { await finishLogin(); } catch (error) { setLoginNotice(error.message); }
 });
+$("#shareDialog").addEventListener("close", () => { if (!$("#shareDialog").open) clearShareQR(); });
 $("#logoutBtn").addEventListener("click", logout);
 $("#themeBtnInline").addEventListener("click", switchTheme);
 $("#addUserBtn").addEventListener("click", () => openUserDialog());
@@ -598,6 +762,7 @@ $("#historyGroups").addEventListener("click", async (e) => {
   if (toggle) {
     const userHash = toggle.dataset.historyToggle;
     if (state.history.expanded === userHash) {
+      ++state.history.requestId;
       state.history.expanded = "";
       renderHistory({ groups: state.history.groups, ...state.history.meta });
     } else {
@@ -647,7 +812,7 @@ async function runServiceAction(action, button) {
   setServiceNotice(`正在${labels[action]} trojan.service...`);
   renderService(state.service);
   try {
-    await api(`/trojan/${action}`, { method: "POST" });
+    await api(`/trojan/${action}`, { method: "POST", timeoutMs: 30000 });
     await refresh();
     setServiceNotice(`${labels[action]}操作已提交，当前状态已刷新。`, "ok");
   } catch (e) {

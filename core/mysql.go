@@ -126,7 +126,7 @@ func queryUserList(db *sql.DB, sql string) ([]*User, error) {
 	return userList, nil
 }
 
-func queryUser(db *sql.DB, sql string) (*User, error) {
+func queryUser(db *sql.DB, query string, args ...interface{}) (*User, error) {
 	var (
 		username    string
 		encryptPass string
@@ -138,7 +138,7 @@ func queryUser(db *sql.DB, sql string) (*User, error) {
 		useDays     uint
 		expiryDate  string
 	)
-	row := db.QueryRow(sql)
+	row := db.QueryRow(query, args...)
 	if err := row.Scan(&id, &username, &encryptPass, &passShow, &quota, &download, &upload, &useDays, &expiryDate); err != nil {
 		return nil, err
 	}
@@ -153,7 +153,7 @@ func (mysql *Mysql) CreateUser(username string, base64Pass string, originPass st
 	}
 	defer db.Close()
 	encryPass := sha256.Sum224([]byte(originPass))
-	if _, err := db.Exec(fmt.Sprintf("INSERT INTO users(username, password, passwordShow, quota) VALUES ('%s', '%x', '%s', -1);", username, encryPass, base64Pass)); err != nil {
+	if _, err := db.Exec("INSERT INTO users(username, password, passwordShow, quota) VALUES (?, ?, ?, -1)", username, fmt.Sprintf("%x", encryPass), base64Pass); err != nil {
 		fmt.Println(err)
 		return err
 	}
@@ -168,7 +168,7 @@ func (mysql *Mysql) UpdateUser(id uint, username string, base64Pass string, orig
 	}
 	defer db.Close()
 	encryPass := sha256.Sum224([]byte(originPass))
-	if _, err := db.Exec(fmt.Sprintf("UPDATE users SET username='%s', password='%x', passwordShow='%s' WHERE id=%d;", username, encryPass, base64Pass, id)); err != nil {
+	if _, err := db.Exec("UPDATE users SET username=?, password=?, passwordShow=? WHERE id=?", username, fmt.Sprintf("%x", encryPass), base64Pass, id); err != nil {
 		fmt.Println(err)
 		return err
 	}
@@ -343,7 +343,7 @@ func (mysql *Mysql) GetUserByName(name string) *User {
 		return nil
 	}
 	defer db.Close()
-	user, err := queryUser(db, fmt.Sprintf("SELECT * FROM users WHERE BINARY username='%s'", name))
+	user, err := queryUserByName(db, name)
 	if err != nil {
 		return nil
 	}
@@ -357,7 +357,7 @@ func (mysql *Mysql) GetUserByPass(pass string) *User {
 		return nil
 	}
 	defer db.Close()
-	user, err := queryUser(db, fmt.Sprintf("SELECT * FROM users WHERE BINARY passwordShow='%s'", pass))
+	user, err := queryUserByPass(db, pass)
 	if err != nil {
 		return nil
 	}
@@ -409,4 +409,11 @@ func (mysql *Mysql) GetData(ids ...string) ([]*User, error) {
 		return nil, err
 	}
 	return userList, nil
+}
+
+func queryUserByName(db *sql.DB, name string) (*User, error) {
+	return queryUser(db, "SELECT * FROM users WHERE BINARY username = ?", name)
+}
+func queryUserByPass(db *sql.DB, pass string) (*User, error) {
+	return queryUser(db, "SELECT * FROM users WHERE BINARY passwordShow = ?", pass)
 }

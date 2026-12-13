@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>trojan 管理平台</title>
-  <link rel="stylesheet" href="/static/app.css?v=202608030130">
+  <link rel="stylesheet" href="/static/app.css?v=2026100701">
   <link rel="stylesheet" href="/static/ops.css?v=202609060100">
 </head>
 <body>
@@ -153,6 +153,14 @@
                 <label>开始日期<span class="historyDateInputWrap"><input id="historyStart" class="historyDateInput" name="startDate" type="text" inputmode="none" autocomplete="off" readonly aria-haspopup="dialog" aria-expanded="false" aria-controls="historyDatePicker" data-history-date-input="start"></span></label>
                 <label>结束日期<span class="historyDateInputWrap"><input id="historyEnd" class="historyDateInput" name="endDate" type="text" inputmode="none" autocomplete="off" readonly aria-haspopup="dialog" aria-expanded="false" aria-controls="historyDatePicker" data-history-date-input="end"></span></label>
                 <div id="historyDatePicker" class="historyDatePicker" role="dialog" aria-label="选择统计日期" hidden>
+                  <div class="historyDatePickerBody">
+                  <div class="historyDateQuick" role="group" aria-label="快捷日期范围">
+                    <button type="button" data-history-range="1" title="北京时间今天">最近一天</button>
+                    <button type="button" data-history-range="7" title="含今天的最近 7 个自然日">最近一周</button>
+                    <button type="button" data-history-range="30">最近 30 天</button>
+                    <button type="button" data-history-range="year">最近一年</button>
+                  </div>
+                    <div class="historyDateCalendar">
                   <div class="historyDatePickerHead">
                     <div><span id="historyDatePickerTitle">选择日期</span><strong id="historyDatePickerMonth">-</strong></div>
                     <div class="historyDatePickerNav">
@@ -162,12 +170,11 @@
                   </div>
                   <div class="historyDateWeek" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
                   <div id="historyDateGrid" class="historyDateGrid"></div>
+                    </div>
+                  </div>
                   <div class="historyDatePickerFoot">
                     <button type="button" class="historyDateTextAction" data-picker-action="clear">清除</button>
-                    <div class="historyDateQuick" aria-label="快捷日期范围">
-                      <button type="button" data-history-range="30">最近 30 天</button>
-                      <button type="button" data-history-range="year">最近一年</button>
-                    </div>
+                    <span>按北京时间自然日统计</span>
                     <button type="button" class="historyDateTextAction" data-history-range="today">今天</button>
                   </div>
                 </div>
@@ -304,6 +311,6 @@
   </dialog>
 
   <script src="/static/ops.js?v=202609060100"></script>
-  <script src="/static/app.js?v=202609060100"></script>
+  <script src="/static/app.js?v=2026100701"></script>
 </body>
 </html>

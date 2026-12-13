@@ -9,8 +9,8 @@ import (
 var stopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "停止trojan",
-	Run: func(cmd *cobra.Command, args []string) {
-		trojan.Stop()
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return trojan.Stop()
 	},
 }
 

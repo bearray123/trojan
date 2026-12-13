@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -77,7 +78,11 @@ func mutableUser(mysql *core.Mysql, id uint) (*core.User, error) {
 func UserList(requestUser string) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	userList, err := mysql.GetData()
 	if err != nil {
 		responseBody.Msg = err.Error()
@@ -97,7 +102,11 @@ func UserList(requestUser string) *ResponseBody {
 			userList = []*core.User{}
 		}
 	}
-	domain, port := trojan.GetDomainAndPort()
+	domain, port, shareErr := trojan.GetDomainAndPort()
+	if shareErr != nil {
+		responseBody.Msg = shareErr.Error()
+		return &responseBody
+	}
 	responseBody.Data = map[string]interface{}{
 		"domain":   domain,
 		"port":     port,
@@ -110,14 +119,22 @@ func UserList(requestUser string) *ResponseBody {
 func PageUserList(curPage int, pageSize int) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	userList, err := mysql.GetData()
 	if err != nil {
 		responseBody.Msg = err.Error()
 		return &responseBody
 	}
 	pageData := visibleUserPage(userList, curPage, pageSize)
-	domain, port := trojan.GetDomainAndPort()
+	domain, port, shareErr := trojan.GetDomainAndPort()
+	if shareErr != nil {
+		responseBody.Msg = shareErr.Error()
+		return &responseBody
+	}
 	responseBody.Data = map[string]interface{}{
 		"domain":   domain,
 		"port":     port,
@@ -134,7 +151,11 @@ func CreateUser(username string, password string) *ResponseBody {
 		responseBody.Msg = "不能创建用户名为admin的用户!"
 		return &responseBody
 	}
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	if user := mysql.GetUserByName(username); user != nil {
 		responseBody.Msg = "已存在用户名为: " + username + " 的用户!"
 		return &responseBody
@@ -162,7 +183,11 @@ func UpdateUser(id uint, username string, password string) *ResponseBody {
 		responseBody.Msg = "不能更改用户名为admin的用户!"
 		return &responseBody
 	}
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	user, err := mutableUser(mysql, id)
 	if err != nil {
 		responseBody.Msg = err.Error()
@@ -195,7 +220,11 @@ func UpdateUser(id uint, username string, password string) *ResponseBody {
 func DelUser(id uint, requestUser string) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	if _, err := mutableUser(mysql, id); err != nil {
 		responseBody.Msg = err.Error()
 		return &responseBody
@@ -209,7 +238,9 @@ func DelUser(id uint, requestUser string) *ResponseBody {
 			return &responseBody
 		}
 		responseBody.Data = userList.Data
-		go trojan.Restart()
+		if err := trojan.Restart(); err != nil {
+			responseBody.Msg = "user deleted, but service restart failed: " + err.Error()
+		}
 	}
 	return &responseBody
 }
@@ -218,7 +249,11 @@ func DelUser(id uint, requestUser string) *ResponseBody {
 func SetExpire(id uint, useDays uint) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	if _, err := mutableUser(mysql, id); err != nil {
 		responseBody.Msg = err.Error()
 		return &responseBody
@@ -233,7 +268,11 @@ func SetExpire(id uint, useDays uint) *ResponseBody {
 func CancelExpire(id uint) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	if _, err := mutableUser(mysql, id); err != nil {
 		responseBody.Msg = err.Error()
 		return &responseBody
@@ -246,6 +285,7 @@ func CancelExpire(id uint) *ResponseBody {
 
 // ClashSubInfo 获取clash订阅信息
 func ClashSubInfo(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	token := c.Query("token")
 	if token == "" {
 		c.String(200, "token is null")
@@ -263,7 +303,11 @@ func ClashSubInfo(c *gin.Context) {
 	username := gjson.GetBytes(decodeByte, "user").String()
 	password := gjson.GetBytes(decodeByte, "pass").String()
 
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		c.String(200, "token is error")
+		return
+	}
 	user := mysql.GetUserByName(username)
 	if user != nil {
 		pass, _ := base64.StdEncoding.DecodeString(user.Password)
@@ -281,9 +325,19 @@ func ClashSubInfo(c *gin.Context) {
 			c.Header("content-disposition", fmt.Sprintf("attachment; filename=%s", user.Username))
 			c.Header("subscription-userinfo", userInfo)
 
-			domain, port := trojan.GetDomainAndPort()
+			domain, port, shareErr := trojan.GetDomainAndPort()
+			if shareErr != nil {
+				c.String(200, "token is error")
+				return
+			}
 			name := fmt.Sprintf("%s:%d", domain, port)
-			configData := string(core.Load(""))
+			config, configErr := core.GetConfig()
+			if configErr != nil {
+				c.String(200, "token is error")
+				return
+			}
+			configBytes, _ := json.Marshal(config)
+			configData := string(configBytes)
 			alpnData := ""
 			if gjson.Get(configData, "ssl.alpn").Exists() {
 				for _, alpn := range gjson.Get(configData, "ssl.alpn").Array() {

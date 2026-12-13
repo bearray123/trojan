@@ -128,7 +128,10 @@ func ensureAccessHistoryTables(db *sql.DB) error {
 }
 
 func accessHistoryDB() (*sql.DB, error) {
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		return nil, configErr
+	}
 	db := mysql.GetDB()
 	if db == nil {
 		return nil, errors.New("连接mysql失败")

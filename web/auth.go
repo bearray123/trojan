@@ -190,7 +190,11 @@ func jwtInit(timeout int, secureCookie bool) {
 				return nil, jwt.ErrFailedAuthentication
 			}
 
-			user, userErr := core.GetMysql().PortalUserIdentityByUsername(loginVals.Username)
+			mysql, configErr := core.GetMysql()
+			if configErr != nil {
+				return nil, jwt.ErrFailedAuthentication
+			}
+			user, userErr := mysql.PortalUserIdentityByUsername(loginVals.Username)
 			if userErr == nil && passwordDigestMatches(user.PasswordDigest, loginVals.Password) {
 				clearLoginFailures(attemptKey)
 				return &authIdentity{
@@ -236,7 +240,11 @@ func validatePortalIdentity(identity *authIdentity) bool {
 	if identity == nil || identity.Role != roleUser || identity.UserID == 0 {
 		return false
 	}
-	user, err := core.GetMysql().PortalUserIdentityByID(identity.UserID)
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		return false
+	}
+	user, err := mysql.PortalUserIdentityByID(identity.UserID)
 	return err == nil && user.Username == identity.Username &&
 		userSessionVersion(user.UserID, user.PasswordDigest) == identity.SessionVersion
 }

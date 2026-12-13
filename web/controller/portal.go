@@ -68,7 +68,11 @@ func portalStatus(now time.Time, expiryDate string, quota int64, used uint64) (s
 func PortalOverview(userID uint) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	usage, err := mysql.PortalUserUsageByID(userID)
 	if err != nil {
 		responseBody.Msg = err.Error()

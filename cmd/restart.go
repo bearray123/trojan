@@ -9,8 +9,8 @@ import (
 var restartCmd = &cobra.Command{
 	Use:   "restart",
 	Short: "重启trojan",
-	Run: func(cmd *cobra.Command, args []string) {
-		trojan.Restart()
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return trojan.Restart()
 	},
 }
 

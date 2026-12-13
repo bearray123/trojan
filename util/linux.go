@@ -2,6 +2,8 @@ package util
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -9,13 +11,19 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 )
 
 // PortIsUse 判断端口是否占用
 func PortIsUse(port int) bool {
-	_, tcpError := net.DialTimeout("tcp", fmt.Sprintf(":%d", port), time.Millisecond*50)
+	tcpConn, tcpError := net.DialTimeout("tcp", fmt.Sprintf(":%d", port), time.Millisecond*50)
+	if tcpConn != nil {
+		_ = tcpConn.Close()
+	}
 	udpAddr, _ := net.ResolveUDPAddr("udp4", fmt.Sprintf(":%d", port))
 	udpConn, udpError := net.ListenUDP("udp", udpAddr)
 	if udpConn != nil {
@@ -86,36 +94,80 @@ func OpenPort(port int) {
 	}
 }
 
-// Log 实时打印指定服务日志
+// Log follows logs until the CLI is interrupted.
 func Log(serviceName string, line int) {
-	result, _ := LogChan(serviceName, "-n "+strconv.Itoa(line), make(chan byte))
-	for line := range result {
-		fmt.Println(line)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	result, err := LogChan(ctx, serviceName, "-n "+strconv.Itoa(line))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for text := range result {
+		fmt.Println(text)
 	}
 }
 
-// LogChan 指定服务实时日志, 返回chan
-func LogChan(serviceName, param string, closeChan chan byte) (chan string, error) {
-	cmd := exec.Command("bash", "-c", fmt.Sprintf("journalctl -f -u %s -o cat %s", serviceName, param))
+func LogChan(parent context.Context, serviceName, param string) (<-chan string, error) {
+	if serviceName != "trojan" && serviceName != "trojan-web" {
+		return nil, errors.New("unsupported log service")
+	}
+	args := []string{"-f", "-u", serviceName, "-o", "cat"}
+	fields := strings.Fields(param)
+	if len(fields) == 1 && fields[0] == "--no-tail" {
+		args = append(args, "--no-tail")
+	} else if len(fields) == 2 && fields[0] == "-n" {
+		count, err := strconv.Atoi(fields[1])
+		if err != nil || count < 0 {
+			return nil, errors.New("invalid log line count")
+		}
+		args = append(args, "-n", strconv.Itoa(count))
+	} else {
+		return nil, errors.New("invalid log arguments")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	cmd := exec.CommandContext(ctx, "journalctl", args...)
+	return startLogStream(ctx, cancel, cmd)
+}
 
-	stdout, _ := cmd.StdoutPipe()
-
-	if err := cmd.Start(); err != nil {
-		fmt.Println("Error:The command is err: ", err.Error())
+func startLogStream(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd) (<-chan string, error) {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
 		return nil, err
 	}
-	ch := make(chan string, 100)
-	stdoutScan := bufio.NewScanner(stdout)
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = stdout.Close()
+		return nil, err
+	}
+	lines := make(chan string, 100)
 	go func() {
-		for stdoutScan.Scan() {
+		defer close(lines)
+		defer cancel()
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	scan:
+		for scanner.Scan() {
 			select {
-			case <-closeChan:
-				stdout.Close()
-				return
-			default:
-				ch <- stdoutScan.Text()
+			case lines <- scanner.Text():
+			case <-ctx.Done():
+				break scan
 			}
 		}
+		scanErr := scanner.Err()
+		interrupted := ctx.Err() != nil
+		if scanErr != nil || interrupted {
+			cancel()
+		}
+		_ = stdout.Close()
+		waitErr := cmd.Wait()
+		if scanErr != nil && !interrupted {
+			fmt.Println("log stream read failed:", scanErr)
+		}
+		if waitErr != nil && !interrupted && scanErr == nil {
+			fmt.Println("log stream process exited:", waitErr)
+		}
 	}()
-	return ch, nil
+	return lines, nil
 }

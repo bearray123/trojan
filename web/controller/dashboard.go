@@ -64,7 +64,11 @@ var dashboardOverviewCache = struct {
 
 func dashboardAccounts(now time.Time) (dashboardAccountSummary, error) {
 	result := dashboardAccountSummary{}
-	users, err := core.GetMysql().GetData()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		return result, configErr
+	}
+	users, err := mysql.GetData()
 	if err != nil {
 		return result, err
 	}

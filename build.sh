@@ -27,7 +27,9 @@ function upload() {
 	uploadfile $dgst
 }
 
-cd $shell_path
+cd "$shell_path"
+export GOTOOLCHAIN=local
+"$shell_path/scripts/check-release-toolchain.sh" || exit $?
 
 version=`git describe --tags $(git rev-list --tags --max-count=1)`
 now=`TZ=Asia/Shanghai date "+%Y%m%d-%H%M"`

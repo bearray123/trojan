@@ -15,7 +15,11 @@ var c *cron.Cron
 func SetData(id uint, quota int) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	if _, err := mutableUser(mysql, id); err != nil {
 		responseBody.Msg = err.Error()
 		return &responseBody
@@ -30,7 +34,11 @@ func SetData(id uint, quota int) *ResponseBody {
 func CleanData(id uint) *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	if _, err := mutableUser(mysql, id); err != nil {
 		responseBody.Msg = err.Error()
 		return &responseBody
@@ -42,7 +50,11 @@ func CleanData(id uint) *ResponseBody {
 }
 
 func monthlyResetJob() {
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		fmt.Println("configuration unavailable:", configErr)
+		return
+	}
 	if err := mysql.MonthlyResetData(); err != nil {
 		fmt.Println("MonthlyResetError: " + err.Error())
 	}
@@ -90,11 +102,17 @@ func ScheduleTask() {
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	c = cron.New(cron.WithLocation(loc))
 	c.AddFunc("@daily", func() {
-		mysql := core.GetMysql()
+		mysql, configErr := core.GetMysql()
+		if configErr != nil {
+			fmt.Println("configuration unavailable:", configErr)
+			return
+		}
 		if needRestart, err := mysql.DailyCheckExpire(); err != nil {
 			fmt.Println("DailyCheckError: " + err.Error())
 		} else if needRestart {
-			trojan.Restart()
+			if err := trojan.Restart(); err != nil {
+				fmt.Println("DailyRestartError:", err)
+			}
 		}
 	})
 

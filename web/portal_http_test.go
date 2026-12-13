@@ -66,7 +66,10 @@ func TestPortalHTTPDirectLoginAndRoleIsolation(t *testing.T) {
 	if os.Getenv("PORTAL_HTTP_E2E") != "1" {
 		t.Skip("PORTAL_HTTP_E2E is not configured")
 	}
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		t.Fatal(configErr)
+	}
 	router := newRouter(120, false)
 
 	adminDigest := strings.Repeat("a", 56)

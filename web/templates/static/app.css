@@ -662,9 +662,14 @@ td:first-child, td:nth-child(3) { color: var(--text); }
 }
 .filterBar .historyDatePickerFoot button { height: 32px; border: 0; cursor: pointer; }
 .filterBar .historyDateTextAction { width: 48px; padding: 0; color: var(--primary); background: transparent; font-size: 11px; font-weight: 650; }
-.historyDateQuick { display: flex; justify-content: center; gap: 6px; }
+.historyDatePickerFoot > span { text-align: center; color: var(--muted); font-size: 10px; }
+.historyDatePickerBody { display: flex; }
+.historyDateCalendar { flex: 1; min-width: 0; }
+.historyDateQuick { width: 98px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px 8px; border-right: 1px solid var(--line); }
 .filterBar .historyDateQuick button {
-  min-width: 84px;
+  min-width: 0;
+  height: 30px;
+  border: 0;
   padding: 0 10px;
   border-radius: 7px;
   color: var(--text-soft);
@@ -672,7 +677,7 @@ td:first-child, td:nth-child(3) { color: var(--text); }
   font-size: 11px;
   font-weight: 650;
 }
-.historyDatePickerFoot button:hover { color: var(--primary); background: var(--primary-soft); }
+.historyDatePickerFoot button:hover, .historyDateQuick button:hover { color: var(--primary); background: var(--primary-soft); }
 @keyframes historyMenuIn { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .historyMeta { padding: 10px 14px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); }
 .historyGroups { display: grid; gap: 8px; padding: 12px; }
@@ -695,6 +700,9 @@ td:first-child, td:nth-child(3) { color: var(--text); }
 .historyGroupHead span { color: var(--muted); font-size: 11px; }
 .historyGroupHead strong { overflow-wrap: anywhere; }
 .chevron { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 800; text-align: center; }
+.historyGroupHead .chevron { transition: transform .2s ease; }
+.historyGroupHead[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.historyExpand { height: 0; overflow: hidden; }
 .historyDetail { border-top: 1px solid var(--line); }
 .historyDetailHead, .pager { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 10px 12px; color: var(--muted); font-size: 11px; }
 .historyDetailHead select { height: 30px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); background: var(--surface); }
@@ -849,7 +857,8 @@ dialog {
 }
 dialog::backdrop { background: rgba(10, 13, 20, .56); backdrop-filter: blur(3px); }
 .dialogForm { display: grid; gap: 13px; }
-.dialogForm.wide { width: min(960px, calc(100vw - 72px)); }
+#shareDialog { width: min(1006px, calc(100vw - 24px)); }
+#shareDialog .dialogForm.wide { width: 100%; min-width: 0; }
 .dialogForm h2 { font-size: 18px; letter-spacing: -.02em; }
 .dialogClose {
   position: sticky;

@@ -75,8 +75,8 @@ type trojanProcessMetric struct {
 }
 
 func configuredAPIAddr() string {
-	config := core.GetConfig()
-	if config == nil || !config.API.Enabled {
+	config, configErr := core.GetConfig()
+	if configErr != nil || !config.API.Enabled {
 		return ""
 	}
 	host := config.API.APIAddr
@@ -190,8 +190,8 @@ func tcpLimit(fdLimit int) (int, string) {
 }
 
 func trojanProcessStats() []trojanProcessMetric {
-	config := core.GetConfig()
-	if config == nil {
+	config, configErr := core.GetConfig()
+	if configErr != nil {
 		return nil
 	}
 	connections, _ := gnet.Connections("tcp")
@@ -237,7 +237,11 @@ func ActiveUsers() *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
 
-	mysql := core.GetMysql()
+	mysql, configErr := core.GetMysql()
+	if configErr != nil {
+		responseBody.Msg = configErr.Error()
+		return &responseBody
+	}
 	userList, err := mysql.GetData()
 	if err != nil {
 		responseBody.Msg = err.Error()
@@ -298,8 +302,8 @@ func ProcessMetrics() *ResponseBody {
 func H2Profile() *ResponseBody {
 	responseBody := ResponseBody{Msg: "success"}
 	defer TimeCost(time.Now(), &responseBody)
-	config := core.GetConfig()
-	if config == nil {
+	config, configErr := core.GetConfig()
+	if configErr != nil {
 		responseBody.Msg = "load config failed"
 		return &responseBody
 	}
@@ -353,6 +357,8 @@ func ApplyH2Profile() *ResponseBody {
 		responseBody.Msg = "write h2 profile failed"
 		return &responseBody
 	}
-	trojan.Restart()
+	if err := trojan.Restart(); err != nil {
+		responseBody.Msg = err.Error()
+	}
 	return &responseBody
 }

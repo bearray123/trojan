@@ -1,16 +1,24 @@
 package web
 
 import (
+	"context"
+	"crypto/tls"
 	"embed"
+	"errors"
 	"fmt"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"io/fs"
+	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 	"trojan/core"
-	"trojan/util"
+	"trojan/trojan"
 	"trojan/web/controller"
 
 	"golang.org/x/net/http2"
@@ -191,9 +199,8 @@ func commonRouter(router *gin.RouterGroup) {
 		common.GET("/certInfo", func(c *gin.Context) {
 			c.JSON(200, controller.CertInfo())
 		})
-		common.GET("/qrcode", func(c *gin.Context) {
-			controller.QRCode(c)
-		})
+		common.GET("/qrcode", controller.QRCode)
+		common.POST("/qrcode", controller.QRCode)
 		common.POST("/cert/renew", func(c *gin.Context) {
 			c.JSON(200, controller.RenewCert())
 		})
@@ -251,14 +258,15 @@ func noTokenRouter(router *gin.Engine) {
 }
 
 func newRouter(timeout int, isSSL bool) *gin.Engine {
-	router := gin.Default()
+	router := gin.New()
+	router.Use(requestLogger(), requestRecovery(), func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() })
 	router.SetTrustedProxies(nil)
 	router.Use(gzip.Gzip(gzip.DefaultCompression))
 	staticRouter(router)
 	noTokenRouter(router)
 	auth := Auth(router, timeout, isSSL)
 	protected := router.Group("")
-	protected.Use(auth.MiddlewareFunc())
+	protected.Use(func(c *gin.Context) { c.Header("Cache-Control", "no-store"); c.Next() }, auth.MiddlewareFunc())
 	portalRouter(protected)
 	admin := protected.Group("")
 	admin.Use(AdminOnly())
@@ -270,31 +278,117 @@ func newRouter(timeout int, isSSL bool) *gin.Engine {
 	return router
 }
 
-// Start web启动入口
-func Start(host string, port, timeout int, isSSL bool) {
+// Start returns listener/configuration failures to Cobra instead of exiting successfully.
+func Start(host string, port, timeout int, isSSL bool) error {
+	config, err := core.GetConfig()
+	if err != nil {
+		return err
+	}
+	if _, _, err := trojan.GetDomainAndPort(); err != nil {
+		return err
+	}
 	router := newRouter(timeout, isSSL)
-	controller.ScheduleTask()
-	controller.AccessHistoryScheduleTask()
-	controller.CollectTask()
-	controller.StartOpsMonitor()
-	util.OpenPort(port)
-	if isSSL {
-		config := core.GetConfig()
-		ssl := &config.SSl
-		router.RunTLS(fmt.Sprintf("%s:%d", host, port), ssl.Cert, ssl.Key)
-	} else {
-		if port == 80 {
-			go func() {
-				addr := "127.0.0.1:81"
-				server := &http.Server{
-					Addr:    addr,
-					Handler: h2c.NewHandler(router, &http2.Server{}),
-				}
-				if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					fmt.Println("h2c server error: " + err.Error())
-				}
-			}()
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	h2Address := ""
+	requiredH2 := false
+	if !isSSL && port == 80 {
+		h2Address = "127.0.0.1:81"
+		for _, alpn := range config.SSl.Alpn {
+			if alpn == "h2" && config.SSl.AlpnPortOverride["h2"] == 81 {
+				requiredH2 = true
+			}
 		}
-		router.Run(fmt.Sprintf("%s:%d", host, port))
+	}
+	var tlsConfig *tls.Config
+	if isSSL {
+		pair, err := tls.LoadX509KeyPair(config.SSl.Cert, config.SSl.Key)
+		if err != nil {
+			return fmt.Errorf("load Web TLS certificate: %w", err)
+		}
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return serveWeb(ctx, router, address, h2Address, requiredH2, tlsConfig, func() {
+		controller.ScheduleTask()
+		controller.AccessHistoryScheduleTask()
+		controller.CollectTask()
+		controller.StartOpsMonitor()
+	})
+}
+
+type webServerEvent struct {
+	name     string
+	err      error
+	required bool
+}
+
+// Binding is completed before any scheduled job starts. Addresses are injectable for isolated tests.
+func serveWeb(ctx context.Context, handler http.Handler, address, h2Address string, requiredH2 bool, tlsConfig *tls.Config, startTasks func()) error {
+	mainListener, err := net.Listen("tcp", address)
+	if err != nil {
+		return fmt.Errorf("bind Web listener: %w", err)
+	}
+	defer mainListener.Close()
+	var h2Listener net.Listener
+	if h2Address != "" {
+		h2Listener, err = net.Listen("tcp", h2Address)
+		if err != nil && requiredH2 {
+			return fmt.Errorf("bind required h2c listener: %w", err)
+		}
+		if err != nil {
+			fmt.Println("optional h2c listener unavailable:", err)
+		}
+	}
+	mainServer := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, TLSConfig: tlsConfig}
+	var h2Server *http.Server
+	if h2Listener != nil {
+		defer h2Listener.Close()
+		h2Server = &http.Server{Handler: h2c.NewHandler(handler, &http2.Server{}), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	}
+	events := make(chan webServerEvent, 2)
+	go func() {
+		var serveErr error
+		if tlsConfig != nil {
+			serveErr = mainServer.ServeTLS(mainListener, "", "")
+		} else {
+			serveErr = mainServer.Serve(mainListener)
+		}
+		events <- webServerEvent{"main", serveErr, true}
+	}()
+	if h2Server != nil {
+		go func() { events <- webServerEvent{"h2c", h2Server.Serve(h2Listener), requiredH2} }()
+	}
+	if startTasks != nil {
+		startTasks()
+	}
+	defer func() {
+		_ = mainServer.Close()
+		if h2Server != nil {
+			_ = h2Server.Close()
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = mainServer.Shutdown(shutdown)
+			if h2Server != nil {
+				_ = h2Server.Shutdown(shutdown)
+			}
+			return nil
+		case event := <-events:
+			if ctx.Err() != nil {
+				return nil
+			}
+			if event.required {
+				if event.err == nil || errors.Is(event.err, http.ErrServerClosed) {
+					return fmt.Errorf("%s listener stopped unexpectedly", event.name)
+				}
+				return fmt.Errorf("%s listener failed: %w", event.name, event.err)
+			}
+			fmt.Println("optional h2c listener stopped")
+		}
 	}
 }

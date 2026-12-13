@@ -302,8 +302,8 @@ func unknownOpsTarget(id, name, host, message string) opsTargetResult {
 }
 
 func opsProbeCredential() (opsProbeConfig, string, error) {
-	config := core.GetConfig()
-	if config == nil {
+	config, configErr := core.GetConfig()
+	if configErr != nil {
 		return opsProbeConfig{}, "", errors.New("Trojan 配置不可用，无法执行合成探测")
 	}
 	domain := strings.TrimSpace(config.SSl.Sni)
