@@ -1,7 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 const state = { tab: "home", theme: localStorage.getItem("theme") || "light", users: [], domain: "", port: 443, version: {}, overview: null, overviewFetchedAt: 0, processMetrics: [], processFetchedAt: 0, cert: null, certFetchedAt: 0, service: {}, serviceBusy: "", refreshTimer: 0, loginTitle: "登录", refreshing: false, refreshEnabled: false, refreshPending: false, refreshPendingForce: false, refreshGeneration: 0, refreshController: null, refreshPromise: null, history: { groups: [], expanded: "", pages: {}, pageSizes: {}, sorts: {}, details: {}, errors: {}, requestId: 0, listRequestId: 0, meta: {}, datePicker: { active: "start", month: "" } } };
-const titles = { home: ["仪表盘", "今日业务、账号健康与在线状态"], ops: ["运维监控", "合成探测、SLA 趋势与资源风险"], users: ["用户管理", "用户、流量、期限与分享"], history: ["访问历史", "用户访问目标统计"], service: ["Trojan管理", "服务控制、切换与日志"], system: ["系统监控", "月度容量、资源与进程压力"], settings: ["设置", "界面主题与偏好"] };
+const titles = { home: ["仪表盘", "今日业务、账号健康与在线状态"], ops: ["运维监控", "合成探测、SLA 趋势与资源风险"], users: ["用户管理", "用户、流量、期限与分享"], history: ["访问历史", "用户访问目标统计"], service: ["Trojan管理", "服务控制、切换与日志"], system: ["系统监控", "月度容量、资源与进程压力"], settings: ["设置", "界面主题与偏好"], linkmode: ["链路模式", "标准直连 / MITM 抓包出站切换"] };
 
 function rightRotate(v, n) { return (v >>> n) | (v << (32 - n)); }
 function sha224(input) {
@@ -565,6 +565,15 @@ async function refreshTab(tab, force, isCurrent, request) {
       if (!isCurrent()) return;
       renderService(service);
     }
+    if (tab === "linkmode") {
+      const [info, flows] = await Promise.all([
+        request("/trojan/link-mode"),
+        request("/trojan/mitm/flows?limit=200"),
+      ]);
+      if (!isCurrent()) return;
+      renderLinkMode(info);
+      renderMitmFlows(flows);
+    }
     if (tab === "system") {
       const needOverview = force || !state.overviewFetchedAt || Date.now() - state.overviewFetchedAt >= 60000;
       const needProcess = force || !state.processFetchedAt || Date.now() - state.processFetchedAt >= 15000;
@@ -843,5 +852,116 @@ $("#switchTypeBtn").addEventListener("click", async () => {
 });
 $("#logBtn").addEventListener("click", startLog);
 $("#renewCertBtn").addEventListener("click", async () => { if (confirm("证书续签会临时重启 trojan-web，确认执行？")) { await api("/common/cert/renew", { method: "POST" }); alert("续签任务已启动，日志见 /tmp/trojan-cert-renew.log"); } });
+function setLinkModeNotice(message, type = "") {
+  const n = $("#linkmodeNotice"); if (!n) return;
+  n.hidden = !message; n.textContent = message || ""; n.className = `notice ${type}`.trim();
+}
+function renderLinkMode(data) {
+  const mode = data && data.mode ? data.mode : "A";
+  const fp = (data && data.forwardProxy) || {};
+  const mitm = (data && data.mitmproxyState) || "unknown";
+  const trojanState = (data && data.trojanState) || "unknown";
+  const badge = $("#linkmodeStateBadge");
+  if (badge) badge.textContent = mode === "B" ? "MITM 抓包模式（B）" : "标准直连模式（A）";
+  const info = $("#linkmodeInfo");
+  if (info) info.innerHTML = [
+    ["当前模式", mode === "B" ? "B · MITM" : "A · 标准"],
+    ["forward_proxy", fp.present ? (fp.enabled ? `已启用 → ${fp.addr}:${fp.port}` : "已写入但未启用") : "未配置（直连）"],
+    ["trojan.service", trojanState],
+    ["MITM 代理", mitm],
+  ].map(([k, v]) => `<div><span>${k}</span><b>${escapeHTML(v)}</b></div>`).join("");
+  const a = $("#modeBtnA"), b = $("#modeBtnB");
+  const busy = state.linkmodeBusy === true;
+  if (a) a.disabled = busy || mode === "A";
+  if (b) b.disabled = busy || mode === "B";
+}
+function formatFlowDetail(d) {
+  if (!d) return "";
+  const lines = [];
+  lines.push(`${d.method || "-"} ${d.url || "-"}`);
+  lines.push(`HTTP ${d.http || "-"} -> ${d.status != null ? d.status : (d.error || "-")}`);
+  if (d.note) lines.push(`note: ${d.note}`);
+  if (d.error) { lines.push(""); lines.push("== 错误 =="); lines.push(d.error); }
+  lines.push(""); lines.push("== 请求头 ==");
+  for (const [k, v] of Object.entries(d.req_headers || {})) lines.push(`${k}: ${v}`);
+  if (d.req_body) { lines.push(""); lines.push("== 请求体 =="); lines.push(d.req_body); }
+  lines.push(""); lines.push("== 响应头 ==");
+  for (const [k, v] of Object.entries(d.resp_headers || {})) lines.push(`${k}: ${v}`);
+  if (d.resp_body) { lines.push(""); lines.push("== 响应体 =="); lines.push(d.resp_body); }
+  return lines.join("\n");
+}
+function renderMitmFlows(data) {
+  const flows = (data && data.flows) || [];
+  const meta = $("#mitmFlowsMeta");
+  if (meta) meta.textContent = `${flows.length} 条 · ${bytefmt(data.fileSize || 0)}`;
+  const body = $("#mitmFlowsRows");
+  if (!body) return;
+  if (!flows.length) {
+    body.innerHTML = '<tr><td colspan="5" class="empty">暂无请求（需在 B 模式且设备走代理访问 HTTPS）</td></tr>';
+    return;
+  }
+  body.innerHTML = flows.map((f) => {
+    const time = f.ts ? new Date(f.ts).toLocaleTimeString("zh-CN", { hour12: false }) : "-";
+    const status = f.status != null ? f.status : (f.error ? "ERR" : "-");
+    const target = (f.host || "") + (f.path || "");
+    return `<tr class="mitmFlowRow" data-id="${escapeHTML(f.id || "")}" style="cursor:pointer"><td>${time}</td><td>${escapeHTML(f.method || "-")}</td><td>${escapeHTML(target)}</td><td>${escapeHTML(String(status))}</td><td>${escapeHTML(f.client || "-")}</td></tr>`;
+  }).join("");
+}
+async function toggleMitmFlowDetail(row) {
+  const id = row.dataset.id;
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains("mitmFlowDetail")) {
+    next.hidden = !next.hidden;
+    return;
+  }
+  const tr = document.createElement("tr");
+  tr.className = "mitmFlowDetail";
+  const td = document.createElement("td");
+  td.colSpan = 5;
+  td.innerHTML = '<pre class="logBox">加载中...</pre>';
+  tr.appendChild(td);
+  row.insertAdjacentElement("afterend", tr);
+  try {
+    const detail = await api(`/trojan/mitm/flows/detail?id=${encodeURIComponent(id)}`);
+    td.innerHTML = '<pre class="logBox">' + escapeHTML(formatFlowDetail(detail)) + '</pre>';
+  } catch (e) {
+    td.innerHTML = '<pre class="logBox">' + escapeHTML("加载失败：" + e.message) + '</pre>';
+  }
+}
+async function pollLinkModeSettle(mode) {
+  for (let i = 0; i < 40; i += 1) {
+    await new Promise((r) => setTimeout(r, 1500));
+    let info;
+    try { info = await api("/trojan/link-mode", { timeoutMs: 8000 }); }
+    catch (e) { continue; }
+    if (info && info.switching !== true) {
+      if (info.lastError) setLinkModeNotice("切换失败（已回滚）：" + info.lastError, "error");
+      else if (info.mode === mode) setLinkModeNotice(mode === "B" ? "已切换到 MITM 模式。" : "已切回标准直连模式。", "ok");
+      else setLinkModeNotice("切换未生效，当前模式 " + (info.mode || "-") + "。", "error");
+      return;
+    }
+  }
+  setLinkModeNotice("切换超时，请手动刷新查看状态。", "error");
+}
+async function switchLinkMode(mode) {
+  if (mode === "B" && !confirm("切换到 MITM 模式会重启 trojan.service，节点出站将走本机抓包代理（仅用于验证你的设备），确认执行？")) return;
+  if (mode === "A" && !confirm("切回标准模式会重启 trojan.service，恢复直连出站（与原链路一致），确认执行？")) return;
+  state.linkmodeBusy = true;
+  setLinkModeNotice(mode === "B" ? "正在切换到 MITM 模式并重启 trojan..." : "正在切回标准模式并重启 trojan...");
+  try {
+    await api("/trojan/link-mode", { ...form({ mode }), timeoutMs: 15000 });
+    await pollLinkModeSettle(mode);
+  } catch (e) {
+    setLinkModeNotice(`切换失败：${e.message}`, "error");
+  } finally {
+    state.linkmodeBusy = false;
+    await refresh();
+  }
+}
+$("#modeBtnA").addEventListener("click", () => switchLinkMode("A"));
+$("#modeBtnB").addEventListener("click", () => switchLinkMode("B"));
+$("#mitmFlowsRefreshBtn").addEventListener("click", () => refresh(true));
+$("#mitmFlowsRows").addEventListener("click", (e) => { const row = e.target.closest(".mitmFlowRow"); if (row) toggleMitmFlowDetail(row); });
+
 $$(".tab").forEach((i) => i.addEventListener("click", () => switchTab(i.dataset.tab)));
 boot();

@@ -49,6 +49,7 @@
         <button class="tab" data-tab="users" type="button">用户管理</button>
         <button class="tab" data-tab="history" type="button">访问历史</button>
         <button class="tab" data-tab="service" type="button">Trojan管理</button>
+        <button class="tab" data-tab="linkmode" type="button">链路模式</button>
         <button class="tab" data-tab="settings" type="button">设置</button>
       </nav>
     </aside>
@@ -207,6 +208,25 @@
           <section class="panel">
             <div class="panelHead"><h2>Trojan 日志</h2><button id="logBtn" class="primary small" type="button">查看日志</button></div>
             <pre id="logBox" class="logBox">点击查看日志，日志中的用户 hash 会自动替换为用户名。</pre>
+          </section>
+        </section>
+
+        <section class="view" data-view="linkmode">
+          <div id="linkmodeNotice" class="notice" hidden></div>
+          <section class="panel">
+            <div class="panelHead"><h2>出站链路模式</h2><span id="linkmodeStateBadge">-</span></div>
+            <div class="kvGrid" id="linkmodeInfo"></div>
+          </section>
+          <section class="panel">
+            <div class="panelHead"><h2>切换链路</h2></div>
+            <div class="toolbar serviceToolbar">
+              <button id="modeBtnA" class="ghost" type="button">切到标准模式（A · 直连）</button>
+              <button id="modeBtnB" class="ghost danger" type="button">切到 MITM 模式（B · 抓包）</button>
+            </div>
+          </section>
+          <section class="panel">
+            <div class="panelHead"><h2>抓包请求列表</h2><span id="mitmFlowsMeta">-</span><button id="mitmFlowsRefreshBtn" class="primary small" type="button">刷新</button></div>
+            <div class="tableWrap"><table><thead><tr><th>时间</th><th>方法</th><th>请求</th><th>状态</th><th>客户端</th></tr></thead><tbody id="mitmFlowsRows"></tbody></table></div>
           </section>
         </section>
 

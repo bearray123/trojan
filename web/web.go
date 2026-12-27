@@ -106,6 +106,19 @@ func trojanRouter(router *gin.RouterGroup) {
 		tType := c.DefaultPostForm("type", "trojan")
 		c.JSON(200, controller.SetTrojanType(tType))
 	})
+	router.GET("/trojan/link-mode", func(c *gin.Context) {
+		c.JSON(200, controller.LinkModeInfo())
+	})
+	router.POST("/trojan/link-mode", func(c *gin.Context) {
+		c.JSON(200, controller.SetLinkMode(c.PostForm("mode")))
+	})
+	router.GET("/trojan/mitm/flows", func(c *gin.Context) {
+		limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
+		c.JSON(200, controller.MitmFlowsList(limit, c.Query("host")))
+	})
+	router.GET("/trojan/mitm/flows/detail", func(c *gin.Context) {
+		c.JSON(200, controller.MitmFlowDetail(c.Query("id")))
+	})
 	router.POST("/trojan/loglevel", func(c *gin.Context) {
 		slevel := c.DefaultPostForm("level", "1")
 		level, _ := strconv.Atoi(slevel)
